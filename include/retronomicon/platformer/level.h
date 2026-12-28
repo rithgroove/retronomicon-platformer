@@ -11,7 +11,7 @@ namespace retronomicon::platformer {
 /// A level as it was designed. Playing it does not change it.
 struct Level {
     std::string name;
-    std::string tileset; ///< Image path. May be empty.
+    std::string sprites; ///< Path of the sprite catalog. May be empty.
     std::string music;   ///< Audio path. May be empty.
     TileGrid grid{1, 1};
 

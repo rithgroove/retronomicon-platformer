@@ -26,11 +26,11 @@ std::string withMap(const std::string& map) {
 
 TEST_CASE("Level loader reads every symbol", "[platformer]") {
     const auto level = LevelLoader::loadFromString(R"({
-        "name": "Test", "tileset": "tiles.png", "music": "song.ogg",
+        "name": "Test", "sprites": "sprites.json", "music": "song.ogg",
         "map": ["......", "PoECX.", "#=^###"]
     })");
     REQUIRE(level.name == "Test");
-    REQUIRE(level.tileset == "tiles.png");
+    REQUIRE(level.sprites == "sprites.json");
     REQUIRE(level.music == "song.ogg");
     REQUIRE(level.grid.getColumns() == 6);
     REQUIRE(level.grid.getRows() == 3);

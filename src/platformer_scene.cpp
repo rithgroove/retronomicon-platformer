@@ -1,0 +1,373 @@
+#include "retronomicon/platformer/platformer_scene.h"
+
+#include "retronomicon/animation/animation_clip.h"
+#include "retronomicon/asset/text_layout.h"
+#include "retronomicon/component/bound_component.h"
+#include "retronomicon/component/camera_component.h"
+#include "retronomicon/component/nine_slice_panel_component.h"
+#include "retronomicon/component/screen_space_component.h"
+#include "retronomicon/platformer/tilemap_component.h"
+#include "retronomicon/system/animation_system.h"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <utility>
+
+namespace retronomicon::platformer {
+namespace {
+
+using namespace retronomicon::component;
+using retronomicon::entity::Entity;
+
+constexpr int maxStepsPerFrame = 5;
+constexpr float resultDelay = 0.5f; // So that the last jump does not dismiss the result
+constexpr float rowSpacing = 1.6f;  // Rows of a panel, in line heights
+
+std::string clock(float seconds) {
+    const int whole = static_cast<int>(seconds);
+    const std::string rest = std::to_string(whole % 60);
+    return std::to_string(whole / 60) + (rest.size() == 1 ? ":0" : ":") + rest;
+}
+
+math::Vec2 between(const math::Vec2& from, const math::Vec2& to, float progress) {
+    // Whole pixels, like the camera, so that both move together.
+    return {std::round(from.x + (to.x - from.x) * progress), std::round(from.y + (to.y - from.y) * progress)};
+}
+
+} // namespace
+
+void bindPlatformerActions(input::InputMap& map) {
+    using input::Key;
+    map.bindMenuActions(); // Also binds "down", which drops through platforms.
+    for (const Key key : {Key::Left, Key::A, Key::PadLeft}) map.bindAction(key, "left");
+    for (const Key key : {Key::Right, Key::D, Key::PadRight}) map.bindAction(key, "right");
+    for (const Key key : {Key::Space, Key::Z, Key::PadA}) map.bindAction(key, "jump");
+    for (const Key key : {Key::Escape, Key::PadStart}) map.bindAction(key, "pause");
+}
+
+PlatformerScene::PlatformerScene(std::shared_ptr<engine::GameEngine> engine,
+                                 std::shared_ptr<manager::TextureManager> textures,
+                                 Level level, PlatformerStyle style, std::string root)
+    : Scene("PlatformerScene")
+    , m_engine(engine)
+    , m_textures(std::move(textures))
+    , m_level(std::move(level))
+    , m_style(std::move(style))
+    , m_root(std::move(root))
+    , m_sprites(SpriteCatalog::loadFromFile(resolve(m_level.sprites), m_level.grid.getTileSize())) {
+    if (!m_style.font) throw std::runtime_error("PlatformerScene needs a font");
+}
+
+void PlatformerScene::start() {
+    const auto engine = m_engine.lock();
+    if (!engine) return;
+    const auto* server = engine->getRenderingServer();
+    const math::Vec2 view(server->getWidth(), server->getHeight());
+    m_world.emplace(m_level, m_style.movement);
+    m_unusedTime = m_resultTime = 0;
+    m_jumpPressed = false;
+
+    // Children draw in this order.
+    for (const auto& background : m_sprites.backgrounds) {
+        auto entity = std::make_shared<Entity>("background");
+        addChildEntity(entity);
+        entity->addComponent<BackgroundComponent>(m_textures->createTexture(background.image), background.scroll);
+    }
+    auto tiles = std::make_shared<Entity>("tiles");
+    addChildEntity(tiles);
+    tiles->addComponent<TilemapComponent>(m_level.grid, m_sprites.tiles,
+                                          m_textures->createTexture(m_sprites.tiles.image));
+    addActor(m_sprites.exit, "idle").place(m_level.exit);
+    for (const auto& position : m_level.checkpoints) {
+        m_checkpoints.push_back(addActor(m_sprites.checkpoint, "idle"));
+        m_checkpoints.back().place(position);
+    }
+    for (const auto& coin : m_world->getCoins()) {
+        m_coins.push_back(addActor(m_sprites.coin, "spin"));
+        m_coins.back().place(coin.position);
+    }
+    for (std::size_t i = 0; i < m_world->getEnemies().size(); ++i) {
+        m_enemies.push_back(addActor(m_sprites.enemy, "walk"));
+    }
+    m_hero = addActor(m_sprites.hero, "idle");
+
+    auto camera = std::make_shared<Entity>("camera");
+    addChildEntity(camera);
+    m_camera = camera->addComponent<TransformComponent>();
+    camera->addComponent<CameraComponent>();
+    const float tile = static_cast<float>(m_level.grid.getTileSize());
+    m_follow.emplace(math::Vec2(m_level.grid.getColumns() * tile, m_level.grid.getRows() * tile), view);
+
+    auto screen = std::make_shared<Entity>("screen");
+    addChildEntity(screen);
+    screen->addComponent<ScreenSpaceComponent>();
+    m_coinLabel = addLabel(screen, m_style.margin, m_style.margin);
+    m_timeLabel = addLabel(screen, view.x - m_style.margin, m_style.margin);
+    m_overlay = std::make_shared<Entity>("overlay");
+    screen->addChildEntity(m_overlay);
+
+    addSystem(std::make_unique<system::AnimationSystem>());
+    Scene::start();
+    m_isActive = true;
+    m_follow->snap(m_world->getPlayer().position, m_world->getController().getFacing());
+    placeActors(1);
+    const auto look = m_follow->getPosition();
+    m_camera->setPosition(look.x, look.y);
+    updateCounters();
+
+    if (const auto audio = engine->getAudioPlayer()) {
+        for (const auto& [event, path] : m_style.sounds) {
+            if (!audio->loadSoundEffect(path, resolve(path))) {
+                std::cerr << "[PlatformerScene] Cannot load " << resolve(path) << '\n';
+            }
+        }
+        if (!m_level.music.empty()) audio->playMusic(resolve(m_level.music));
+    }
+}
+
+void PlatformerScene::shutdown() {
+    if (m_world && !m_level.music.empty()) {
+        if (const auto engine = m_engine.lock(); engine && engine->getAudioPlayer()) {
+            engine->getAudioPlayer()->stopMusic();
+        }
+    }
+    m_world.reset();
+    m_follow.reset();
+    m_hero = {};
+    m_enemies.clear();
+    m_coins.clear();
+    m_checkpoints.clear();
+    m_camera.reset();
+    m_coinLabel.reset();
+    m_timeLabel.reset();
+    m_pauseMenu.reset();
+    m_overlay.reset();
+    Scene::shutdown();
+}
+
+void PlatformerScene::update(float dt) {
+    const auto engine = m_engine.lock();
+    if (!engine || !m_world) return;
+    if (const auto audio = engine->getAudioPlayer()) audio->update();
+    const auto input = engine->getInputState();
+    const auto pressed = [&](const char* action) { return input->wasActionJustPressed(action); };
+
+    if (const auto menu = m_pauseMenu) {
+        if (pressed("up")) menu->selectPrevious();
+        if (pressed("down")) menu->selectNext();
+        if (pressed("pause") || pressed("cancel")) {
+            hideOverlay();
+        } else if (pressed("confirm")) {
+            switch (menu->getSelected()) {
+                case 0: hideOverlay(); break;
+                case 1: reset(); break;
+                default: close(); break;
+            }
+        }
+        return;
+    }
+    if (m_world->isCompleted()) {
+        Scene::update(dt);
+        m_resultTime += dt;
+        if (m_resultTime > resultDelay && (pressed("confirm") || pressed("jump"))) close();
+        return;
+    }
+    if (pressed("pause")) {
+        showPauseMenu();
+        return;
+    }
+    advance(dt, *input);
+    Scene::update(dt);
+    placeActors(m_unusedTime / stepSeconds);
+    const auto& player = *m_hero.transform;
+    m_follow->update({player.getX(), player.getY()}, m_world->getController().getFacing(), dt);
+    const auto look = m_follow->getPosition();
+    m_camera->setPosition(look.x, look.y);
+    updateCounters();
+    if (m_world->isCompleted()) showResult();
+}
+
+void PlatformerScene::advance(float dt, const input::InputState& state) {
+    m_jumpPressed = m_jumpPressed || state.wasActionJustPressed("jump");
+    PlayerInput input;
+    input.move = float(state.isActionActive("right")) - float(state.isActionActive("left"));
+    input.jumpHeld = state.isActionActive("jump");
+    input.down = state.isActionActive("down");
+
+    m_unusedTime += std::max(dt, 0.0f);
+    int steps = static_cast<int>(m_unusedTime / stepSeconds);
+    if (steps > maxStepsPerFrame) {
+        // After a stall the game continues where it was instead of catching up.
+        steps = maxStepsPerFrame;
+        m_unusedTime = steps * stepSeconds;
+    }
+    for (int i = 0; i < steps; ++i) {
+        input.jumpPressed = std::exchange(m_jumpPressed, false);
+        handleEvents(m_world->step(input));
+    }
+    m_unusedTime = std::max(0.0f, m_unusedTime - steps * stepSeconds);
+}
+
+void PlatformerScene::handleEvents(const std::vector<Event>& events) {
+    const auto engine = m_engine.lock();
+    const auto audio = engine ? engine->getAudioPlayer() : nullptr;
+    for (const auto& event : events) {
+        if (event.type == EventType::Died) {
+            m_follow->snap(m_world->getPlayer().position, m_world->getController().getFacing());
+        }
+        const auto sound = m_style.sounds.find(event.type);
+        if (audio && sound != m_style.sounds.end()) audio->playSoundEffect(sound->second);
+    }
+}
+
+void PlatformerScene::placeActors(float progress) {
+    const auto& body = m_world->getPlayer();
+    const auto& controller = m_world->getController();
+    m_hero.place(between(m_world->getPreviousPlayerPosition(), body.position, progress), controller.getFacing() < 0);
+    if (!controller.isOnGround()) m_hero.show(body.velocity.y < 0 ? "jump" : "fall");
+    else m_hero.show(std::abs(body.velocity.x) > 10 ? "run" : "idle");
+
+    const auto& enemies = m_world->getEnemies();
+    for (std::size_t i = 0; i < enemies.size(); ++i) {
+        const auto& enemy = enemies[i];
+        m_enemies[i].place(between(enemy.previousPosition, enemy.body.position, progress), enemy.direction < 0);
+        enemy.alive ? m_enemies[i].entity->setVisible() : m_enemies[i].entity->setInvisible();
+    }
+    const auto& coins = m_world->getCoins();
+    for (std::size_t i = 0; i < coins.size(); ++i) {
+        if (coins[i].collected) m_coins[i].entity->setInvisible();
+    }
+    for (std::size_t i = 0; i < m_checkpoints.size(); ++i) {
+        m_checkpoints[i].show(static_cast<int>(i) == m_world->getCheckpoint() ? "active" : "idle");
+    }
+}
+
+void PlatformerScene::updateCounters() {
+    const auto set = [](TextLabelComponent& label, const std::string& text) {
+        if (label.getText() != text) label.setText(text);
+    };
+    set(*m_coinLabel, "Coins " + std::to_string(m_world->getCollectedCoins()) + "/" +
+                          std::to_string(m_world->getCoins().size()));
+    set(*m_timeLabel, clock(m_world->getTime()));
+    m_timeLabel->getOwner()->getComponent<TransformComponent>()->setPosition(
+        m_follow->getViewSize().x - m_style.margin -
+            asset::layoutText(*m_style.font, m_timeLabel->getText(), 0, 0).width,
+        m_style.margin);
+    m_timeLabel->getOwner()->getComponent<TransformComponent>()->setAnchor(0, 0);
+}
+
+void PlatformerScene::showPauseMenu() {
+    m_jumpPressed = false;
+    const auto labels = addPanel({"Continue", "Start again", "Leave"});
+    m_pauseMenu = m_overlay->addComponent<MenuListComponent>();
+    if (!m_pauseMenu) m_pauseMenu = m_overlay->getComponent<MenuListComponent>();
+    m_pauseMenu->clear();
+    m_pauseMenu->setColors(std::make_shared<graphics::Color>(m_style.textColor),
+                           std::make_shared<graphics::Color>(m_style.selectedColor));
+    for (const auto& label : labels) m_pauseMenu->addItem(label);
+    m_pauseMenu->select(0);
+}
+
+void PlatformerScene::showResult() {
+    addPanel({"Level complete!",
+              "Coins  " + std::to_string(m_world->getCollectedCoins()) + "/" + std::to_string(m_world->getCoins().size()),
+              "Falls  " + std::to_string(m_world->getDeaths()),
+              "Time   " + clock(m_world->getTime())});
+}
+
+void PlatformerScene::hideOverlay() {
+    m_pauseMenu.reset();
+    for (const auto& child : m_overlay->getChildren()) m_overlay->removeChildEntity(child);
+}
+
+void PlatformerScene::close() {
+    hideOverlay();
+    // Copy the callback, because it may replace itself.
+    const auto callback = m_onClosed;
+    shutdown();
+    if (callback) callback();
+}
+
+PlatformerScene::Actor PlatformerScene::addActor(const SpriteSheet& sheet, const std::string& clip) {
+    Actor actor;
+    actor.entity = std::make_shared<Entity>("actor");
+    addChildEntity(actor.entity);
+    actor.foot = {sheet.foot.x / sheet.frameWidth, sheet.foot.y / sheet.frameHeight};
+    actor.transform = actor.entity->addComponent<TransformComponent>();
+    // A clip counts its own frames, so every actor needs its own.
+    std::map<std::string, std::shared_ptr<animation::AnimationClip>> clips;
+    for (const auto& [name, row] : sheet.clips) {
+        std::vector<animation::AnimationFrame> frames;
+        for (int i = 0; i < row.frames; ++i) {
+            frames.emplace_back(i * sheet.frameWidth, row.row * sheet.frameHeight,
+                                sheet.frameWidth, sheet.frameHeight, row.frameSeconds);
+        }
+        clips[name] = std::make_shared<animation::AnimationClip>(frames, name, true);
+    }
+    actor.animation = actor.entity->addComponent<AnimationComponent>(clips.at(clip));
+    for (const auto& [name, frames] : clips) actor.animation->addClip(frames);
+    actor.sprite = actor.entity->addComponent<SpriteComponent>(sheet.image);
+    actor.sprite->generateTexture(m_textures);
+    return actor;
+}
+
+void PlatformerScene::Actor::place(const math::Vec2& position, bool faceLeft) {
+    transform->setPosition(position.x, position.y);
+    // setPosition resets the anchor. The foot moves to the other side of a mirrored picture.
+    transform->setAnchor(faceLeft ? 1 - foot.x : foot.x, foot.y);
+    sprite->setFlipX(faceLeft);
+}
+
+void PlatformerScene::Actor::show(const std::string& clip) {
+    if (animation->getCurrentStateName() != clip) animation->restartClip(clip);
+}
+
+std::vector<std::shared_ptr<TextLabelComponent>> PlatformerScene::addPanel(const std::vector<std::string>& lines) {
+    hideOverlay();
+    float textWidth = 0;
+    for (const auto& line : lines) {
+        textWidth = std::max(textWidth, asset::layoutText(*m_style.font, line, 0, 0).width);
+    }
+    const float row = asset::layoutText(*m_style.font, " ", 0, 0).height * rowSpacing;
+    const int width = static_cast<int>(std::ceil(textWidth)) + 2 * m_style.padding;
+    const int height = static_cast<int>(std::ceil(row * lines.size())) + 2 * m_style.padding;
+    const auto view = m_follow->getViewSize();
+
+    auto panel = std::make_shared<Entity>("panel");
+    m_overlay->addChildEntity(panel);
+    panel->addComponent<TransformComponent>(std::round((view.x - width) / 2), std::round((view.y - height) / 2))
+        ->setAnchor(0, 0);
+    panel->addComponent<BoundComponent>(width, height);
+    auto image = panel->addComponent<NineSlicePanelComponent>(m_sprites.panel);
+    const int border = m_sprites.panelBorder;
+    image->setSlices(border, border, border, border);
+    image->setSize(width, height);
+    image->generateTexture(m_textures);
+
+    std::vector<std::shared_ptr<TextLabelComponent>> labels;
+    for (const auto& line : lines) {
+        labels.push_back(addLabel(panel, m_style.padding, m_style.padding + row * labels.size()));
+        labels.back()->setText(line);
+    }
+    panel->start();
+    return labels;
+}
+
+std::shared_ptr<TextLabelComponent> PlatformerScene::addLabel(const EntityPtr& parent, float x, float y) {
+    auto entity = std::make_shared<Entity>("label");
+    parent->addChildEntity(entity);
+    entity->addComponent<TransformComponent>(x, y)->setAnchor(0, 0);
+    auto label = entity->addComponent<TextLabelComponent>(m_style.font,
+                                                          std::make_shared<graphics::Color>(m_style.textColor));
+    label->generateTexture(m_textures);
+    return label;
+}
+
+std::string PlatformerScene::resolve(const std::string& path) const {
+    return (std::filesystem::path(m_root) / path).string();
+}
+
+} // namespace retronomicon::platformer

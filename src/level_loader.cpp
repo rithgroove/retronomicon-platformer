@@ -66,7 +66,7 @@ Level LevelLoader::loadFromString(const std::string& json, const std::string& so
 
     Level level;
     level.name = readText(data, "name", source, true);
-    level.tileset = readText(data, "tileset", source, false);
+    level.sprites = readText(data, "sprites", source, false);
     level.music = readText(data, "music", source, false);
 
     const auto map = readMap(data, source);

@@ -12,7 +12,7 @@ namespace retronomicon::platformer {
  *     .  empty       #  solid       =  one-way platform    ^  spikes
  *     P  start       X  exit        C  checkpoint          E  enemy       o  coin
  *
- * "name" is required too. "tileset" and "music" are optional.
+ * "name" is required too. "sprites" and "music" are optional.
  * A mistake throws std::runtime_error, which names the source and the place in the map.
  */
 class LevelLoader {

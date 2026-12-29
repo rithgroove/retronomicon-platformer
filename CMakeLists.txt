@@ -26,6 +26,7 @@ target_link_libraries(retronomicon-platformer
 
 if(TARGET Catch2::Catch2WithMain)
     add_executable(retronomicon-platformer-tests
+        tests/test_camera.cpp
         tests/test_collision.cpp
         tests/test_controls.cpp
         tests/test_drawing.cpp

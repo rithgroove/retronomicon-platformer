@@ -384,8 +384,9 @@ void PlatformerScene::updateCounters() {
 void PlatformerScene::showPauseMenu() {
     m_pressed = {};
     const auto labels = addPanel({"Continue", "Start again", "Leave"});
-    m_pauseMenu = m_overlay->addComponent<MenuListComponent>();
-    if (!m_pauseMenu) m_pauseMenu = m_overlay->getComponent<MenuListComponent>();
+    // The menu of an earlier pause is still there.
+    m_pauseMenu = m_overlay->getComponent<MenuListComponent>();
+    if (!m_pauseMenu) m_pauseMenu = m_overlay->addComponent<MenuListComponent>();
     m_pauseMenu->clear();
     m_pauseMenu->setColors(std::make_shared<graphics::Color>(m_style.textColor),
                            std::make_shared<graphics::Color>(m_style.selectedColor));
@@ -438,7 +439,7 @@ PlatformerScene::Actor PlatformerScene::addActor(const SpriteSheet& sheet, const
 
 void PlatformerScene::Actor::place(const math::Vec2& position, bool faceLeft) {
     transform->setPosition(position.x, position.y);
-    // setPosition resets the anchor. The foot moves to the other side of a mirrored picture.
+    // The foot moves to the other side of a mirrored picture.
     transform->setAnchor(faceLeft ? 1 - foot.x : foot.x, foot.y);
     sprite->setFlipX(faceLeft);
 }

@@ -68,7 +68,7 @@ public:
 class Factory : public graphics::ITextureFactory {
 public:
     graphics::TexturePtr createTexture(std::shared_ptr<asset::ImageAsset> image) override {
-        return std::make_shared<Texture>(image->getWidth(), image->getHeight());
+        return std::make_shared<Texture>(image->getWidth(), image->getHeight(), image->getName());
     }
     graphics::TexturePtr createTexture(std::shared_ptr<asset::FontAsset>) override {
         return std::make_shared<Texture>(64, 64, "font");

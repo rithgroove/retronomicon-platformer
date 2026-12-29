@@ -1,6 +1,7 @@
 #pragma once
 
 #include "retronomicon/platformer/level.h"
+#include "retronomicon/platformer/player_attack.h"
 #include "retronomicon/platformer/player_controller.h"
 
 #include <vector>
@@ -8,7 +9,8 @@
 namespace retronomicon::platformer {
 
 enum class EventType {
-    Jumped, Landed, CoinCollected, EnemyDefeated, CheckpointReached, Died, LevelCompleted
+    Jumped, AirJumped, WallJumped, Dashed, Landed, Punched, RocketLaunched, GloveCaught,
+    CoinCollected, EnemyDefeated, CheckpointReached, Died, LevelCompleted
 };
 
 /// Something that happened in a step, for sounds and effects.
@@ -45,6 +47,7 @@ public:
     /// Before the last step. Equal to the current position after returning to a checkpoint.
     const math::Vec2& getPreviousPlayerPosition() const { return m_previousPlayer; }
     const PlayerController& getController() const { return m_controller; }
+    const PlayerAttack& getAttack() const { return m_attack; }
 
     /// Collected coins and defeated enemies stay in these lists, so indices never change.
     const std::vector<Coin>& getCoins() const { return m_coins; }
@@ -62,12 +65,14 @@ private:
     void placeEnemies();
     void moveEnemy(Enemy& enemy);
     bool touchesHazard() const;
+    void hitEnemies();
     bool meetsEnemies(); ///< Returns false if an enemy got the player.
     void die();
 
     Level m_level;
     MovementSettings m_settings;
     PlayerController m_controller;
+    PlayerAttack m_attack;
     Body m_player;
     math::Vec2 m_previousPlayer;
     std::vector<Enemy> m_enemies;

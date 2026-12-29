@@ -6,7 +6,7 @@
 namespace retronomicon::platformer {
 namespace {
 
-constexpr float lookAheadDistance = 48;
+constexpr float lookAheadDistance = 80;
 constexpr float lookAheadRate = 3;   // Share of the remaining way covered per second
 constexpr float verticalFreedom = 56; // How far the target may leave the middle
 

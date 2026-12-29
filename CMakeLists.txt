@@ -8,9 +8,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(retronomicon-platformer
     src/camera_follow.cpp
     src/collision.cpp
+    src/controls.cpp
     src/level_loader.cpp
     src/platformer_scene.cpp
     src/platformer_world.cpp
+    src/player_attack.cpp
     src/player_controller.cpp
     src/sprite_catalog.cpp
     src/tile_grid.cpp
@@ -25,10 +27,12 @@ target_link_libraries(retronomicon-platformer
 if(TARGET Catch2::Catch2WithMain)
     add_executable(retronomicon-platformer-tests
         tests/test_collision.cpp
+        tests/test_controls.cpp
         tests/test_drawing.cpp
         tests/test_level_loader.cpp
         tests/test_platformer_scene.cpp
         tests/test_platformer_world.cpp
+        tests/test_player_attack.cpp
         tests/test_player_controller.cpp
     )
     target_link_libraries(retronomicon-platformer-tests

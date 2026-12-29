@@ -35,12 +35,14 @@ struct PlatformerStyle {
 };
 
 /// Binds the actions of PlatformerScene and its menus to the keyboard and a gamepad.
+/// Controls changes the keys of the moves afterwards.
 void bindPlatformerActions(input::InputMap& map);
 
 /**
  * Plays a level on screen. The rules are in PlatformerWorld, which this scene advances in
  * fixed steps, so the game plays the same at every frame rate.
  *
+ * The punches need the action pictures of the sprite catalog and are off without them.
  * Every start begins the level again. A missing sound prints a diagnostic and is skipped.
  */
 class PlatformerScene : public scene::Scene {
@@ -84,6 +86,8 @@ private:
     void advance(float dt, const input::InputState& input);
     void handleEvents(const std::vector<Event>& events);
     void placeActors(float progress);
+    void placeHero(float progress);
+    void showHero(Actor& pose, const std::string& clip);
     void updateCounters();
     void showPauseMenu();
     void showResult();
@@ -107,9 +111,16 @@ private:
     std::optional<CameraFollow> m_follow;
     float m_unusedTime = 0;      // Not yet covered by a step
     float m_resultTime = 0;      // Since the end of the level
-    bool m_jumpPressed = false;  // Remembered until a step has used it
+    PlayerInput m_pressed;       // Presses are remembered until a step has used them
 
     Actor m_hero;
+    /// The other sheets of the hero, of which one or none is visible instead of m_hero.
+    struct ActionActors {
+        Actor dash, airDash, wallSlide, doubleJump, punch, rocketPunch, gloveAway, fist;
+        std::optional<Actor> wallRocketPunch;
+    };
+    std::optional<ActionActors> m_actions;
+    std::vector<Actor*> heroPoses(); ///< Every sheet of the hero except the first.
     std::vector<Actor> m_enemies;
     std::vector<Actor> m_coins;
     std::vector<Actor> m_checkpoints;

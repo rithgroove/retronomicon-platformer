@@ -1,5 +1,6 @@
 #include "retronomicon/platformer/platformer_scene.h"
 
+#include "retronomicon/platformer/controls.h"
 #include "retronomicon/animation/animation_clip.h"
 #include "retronomicon/asset/text_layout.h"
 #include "retronomicon/component/bound_component.h"
@@ -44,8 +45,8 @@ void bindPlatformerActions(input::InputMap& map) {
     map.bindMenuActions(); // Also binds "down", which drops through platforms.
     for (const Key key : {Key::Left, Key::A, Key::PadLeft}) map.bindAction(key, "left");
     for (const Key key : {Key::Right, Key::D, Key::PadRight}) map.bindAction(key, "right");
-    for (const Key key : {Key::Space, Key::Z, Key::PadA}) map.bindAction(key, "jump");
     for (const Key key : {Key::Escape, Key::PadStart}) map.bindAction(key, "pause");
+    Controls{}.bind(map);
 }
 
 PlatformerScene::PlatformerScene(std::shared_ptr<engine::GameEngine> engine,
@@ -68,7 +69,7 @@ void PlatformerScene::start() {
     const math::Vec2 view(server->getWidth(), server->getHeight());
     m_world.emplace(m_level, m_style.movement);
     m_unusedTime = m_resultTime = 0;
-    m_jumpPressed = false;
+    m_pressed = {};
 
     // Children draw in this order.
     for (const auto& background : m_sprites.backgrounds) {
@@ -93,6 +94,13 @@ void PlatformerScene::start() {
         m_enemies.push_back(addActor(m_sprites.enemy, "walk"));
     }
     m_hero = addActor(m_sprites.hero, "idle");
+    if (const auto& sprites = m_sprites.actions) {
+        m_actions = ActionActors{addActor(sprites->dash.sheet, "0"), addActor(sprites->airDash.sheet, "0"),
+                                 addActor(sprites->wallSlide.sheet, "0"), addActor(sprites->doubleJump.sheet, "0"),
+                                 addActor(sprites->punch.sheet, "0"), addActor(sprites->rocketPunch.sheet, "0"),
+                                 addActor(sprites->gloveAway, "idle"), addActor(sprites->fist, "outbound"), std::nullopt};
+        if (sprites->wallRocketPunch) m_actions->wallRocketPunch = addActor(*sprites->wallRocketPunch, "0");
+    }
 
     auto camera = std::make_shared<Entity>("camera");
     addChildEntity(camera);
@@ -137,6 +145,7 @@ void PlatformerScene::shutdown() {
     m_world.reset();
     m_follow.reset();
     m_hero = {};
+    m_actions.reset();
     m_enemies.clear();
     m_coins.clear();
     m_checkpoints.clear();
@@ -191,10 +200,19 @@ void PlatformerScene::update(float dt) {
 }
 
 void PlatformerScene::advance(float dt, const input::InputState& state) {
-    m_jumpPressed = m_jumpPressed || state.wasActionJustPressed("jump");
-    PlayerInput input;
+    const auto remember = [&](bool& press, const char* action) {
+        press = press || state.wasActionJustPressed(action);
+    };
+    remember(m_pressed.jumpPressed, "jump");
+    remember(m_pressed.dashPressed, "dash");
+    if (m_actions) {
+        remember(m_pressed.punchPressed, "punch");
+        remember(m_pressed.rocketPressed, "rocket");
+    }
+    PlayerInput input = m_pressed;
     input.move = float(state.isActionActive("right")) - float(state.isActionActive("left"));
     input.jumpHeld = state.isActionActive("jump");
+    input.dashHeld = state.isActionActive("dash");
     input.down = state.isActionActive("down");
 
     m_unusedTime += std::max(dt, 0.0f);
@@ -205,8 +223,9 @@ void PlatformerScene::advance(float dt, const input::InputState& state) {
         m_unusedTime = steps * stepSeconds;
     }
     for (int i = 0; i < steps; ++i) {
-        input.jumpPressed = std::exchange(m_jumpPressed, false);
         handleEvents(m_world->step(input));
+        input.jumpPressed = input.dashPressed = input.punchPressed = input.rocketPressed = false;
+        m_pressed = {};
     }
     m_unusedTime = std::max(0.0f, m_unusedTime - steps * stepSeconds);
 }
@@ -224,11 +243,7 @@ void PlatformerScene::handleEvents(const std::vector<Event>& events) {
 }
 
 void PlatformerScene::placeActors(float progress) {
-    const auto& body = m_world->getPlayer();
-    const auto& controller = m_world->getController();
-    m_hero.place(between(m_world->getPreviousPlayerPosition(), body.position, progress), controller.getFacing() < 0);
-    if (!controller.isOnGround()) m_hero.show(body.velocity.y < 0 ? "jump" : "fall");
-    else m_hero.show(std::abs(body.velocity.x) > 10 ? "run" : "idle");
+    placeHero(progress);
 
     const auto& enemies = m_world->getEnemies();
     for (std::size_t i = 0; i < enemies.size(); ++i) {
@@ -243,6 +258,113 @@ void PlatformerScene::placeActors(float progress) {
     for (std::size_t i = 0; i < m_checkpoints.size(); ++i) {
         m_checkpoints[i].show(static_cast<int>(i) == m_world->getCheckpoint() ? "active" : "idle");
     }
+}
+
+void PlatformerScene::placeHero(float progress) {
+    const auto& body = m_world->getPlayer();
+    const auto& controller = m_world->getController();
+    const auto position = between(m_world->getPreviousPlayerPosition(), body.position, progress);
+    const bool left = controller.getFacing() < 0;
+    m_hero.place(position, left);
+    const bool still = std::abs(body.velocity.x) <= 10;
+    const char* clip = !controller.isOnGround() ? (body.velocity.y < 0 ? "jump" : "fall") : still ? "idle" : "run";
+    if (!m_actions) {
+        m_hero.show(clip);
+        return;
+    }
+
+    const auto& sprites = *m_sprites.actions;
+    const auto& attack = m_world->getAttack();
+    const auto& fist = attack.getFist();
+    for (Actor* pose : heroPoses()) pose->place(position, left);
+    // Keep the bracing side fixed during release, even if the stick has already turned.
+    const int wallSide = controller.getWallSide();
+    m_actions->wallSlide.place(position, sprites.wallFacesAway ? wallSide > 0 : wallSide < 0);
+    // Punches go away from a wall.
+    const bool attackLeft = controller.getAttackFacing() < 0;
+    m_actions->punch.place(position, attackLeft);
+    m_actions->rocketPunch.place(position, attackLeft);
+    const bool wallShot = controller.isWallSliding() && m_actions->wallRocketPunch.has_value();
+    if (wallShot) m_actions->wallRocketPunch->place(position, attackLeft);
+    if (fist) {
+        m_actions->fist.entity->setVisible();
+        m_actions->fist.place(between(fist->previousPosition, fist->position, progress), fist->direction < 0);
+        m_actions->fist.show(fist->phase == Fist::Phase::Outbound ? "outbound"
+                             : fist->phase == Fist::Phase::Brake  ? "brake" : "return");
+    } else {
+        m_actions->fist.entity->setInvisible();
+    }
+
+    using State = PlayerAttack::State;
+    const int step = attack.getStateStep();
+    const bool standing = controller.isOnGround() && still;
+    const auto rocket = [&](int frame) {
+        showHero(wallShot ? *m_actions->wallRocketPunch : m_actions->rocketPunch, std::to_string(frame));
+    };
+    switch (attack.getState()) {
+        case State::Punch: return showHero(m_actions->punch, std::to_string(sprites.punch.frameAt(step)));
+        case State::Launch: return rocket(std::min(sprites.rocketPunch.frameAt(step), sprites.rocketLaunch - 1));
+        case State::Recoil:
+            return rocket(std::min(sprites.rocketPunch.frameAt(sprites.rocketPunch.startOf(sprites.rocketLaunch) + step),
+                                   sprites.rocketWait - 1));
+        case State::Catch:
+            if (standing || wallShot) {
+                return rocket(sprites.rocketPunch.frameAt(sprites.rocketPunch.startOf(sprites.rocketAttached) + step));
+            }
+            break;
+        case State::Away:
+            if ((standing || wallShot) && fist) {
+                const bool near = std::abs(fist->position.x - body.position.x) < 90 && fist->phase == Fist::Phase::Return;
+                // Keep the glove-free slide moving until she reaches for the returning fist.
+                if (wallShot && !near && step >= sprites.rocketPunch.ticks[sprites.rocketWait]) break;
+                return rocket(near ? sprites.rocketCatchReady : sprites.rocketWait);
+            }
+            break;
+        case State::Ready: break;
+    }
+
+    // The newest move wins where the end of one overlaps the next.
+    const std::string glove = fist ? "away" : "";
+    const auto show = [&](Actor& pose, int frame) { showHero(pose, glove + std::to_string(frame)); };
+    const bool inAir = !controller.isOnGround();
+    if (controller.isWallSliding()) {
+        return show(m_actions->wallSlide, sprites.wallSlide.frameDuring(controller.getWallSlideStep()));
+    }
+    const bool airDash = controller.isLastDashInAir();
+    const auto& dash = airDash ? sprites.airDash : sprites.dash;
+    Actor& dashPose = airDash ? m_actions->airDash : m_actions->dash;
+    if (controller.isDashing()) return show(dashPose, dash.frameDuring(controller.getDashStep()));
+    const int sinceJump = std::min(controller.getStepsSinceAirJump(), controller.getStepsSinceWallJump());
+    if (airDash ? inAir && controller.getStepsSinceDash() < sinceJump : standing) {
+        const int frame = dash.frameAfter(controller.getStepsSinceDash());
+        if (frame >= 0) return show(dashPose, frame);
+    }
+    if (inAir && controller.getStepsSinceWallSlide() < sinceJump) {
+        const int frame = sprites.wallSlide.frameAfter(controller.getStepsSinceWallSlide());
+        if (frame >= 0) return show(m_actions->wallSlide, frame);
+    }
+
+    const int airStep = controller.getStepsSinceAirJump();
+    if (!controller.isOnGround() && airStep < controller.getStepsSinceWallJump() && airStep < sprites.doubleJump.length()) {
+        return showHero(fist ? m_actions->gloveAway : m_actions->doubleJump,
+                        std::to_string(sprites.doubleJump.frameAt(airStep)));
+    }
+    showHero(fist ? m_actions->gloveAway : m_hero, clip);
+}
+
+std::vector<PlatformerScene::Actor*> PlatformerScene::heroPoses() {
+    auto& a = *m_actions;
+    std::vector<Actor*> poses{&a.dash, &a.airDash, &a.wallSlide, &a.doubleJump, &a.punch,
+                              &a.rocketPunch, &a.gloveAway, a.wallRocketPunch ? &*a.wallRocketPunch : nullptr};
+    if (!a.wallRocketPunch) poses.pop_back();
+    return poses;
+}
+
+void PlatformerScene::showHero(Actor& pose, const std::string& clip) {
+    m_hero.entity->setInvisible();
+    for (Actor* other : heroPoses()) other->entity->setInvisible();
+    pose.entity->setVisible();
+    pose.show(clip);
 }
 
 void PlatformerScene::updateCounters() {
@@ -260,7 +382,7 @@ void PlatformerScene::updateCounters() {
 }
 
 void PlatformerScene::showPauseMenu() {
-    m_jumpPressed = false;
+    m_pressed = {};
     const auto labels = addPanel({"Continue", "Start again", "Leave"});
     m_pauseMenu = m_overlay->addComponent<MenuListComponent>();
     if (!m_pauseMenu) m_pauseMenu = m_overlay->getComponent<MenuListComponent>();
@@ -302,7 +424,7 @@ PlatformerScene::Actor PlatformerScene::addActor(const SpriteSheet& sheet, const
     for (const auto& [name, row] : sheet.clips) {
         std::vector<animation::AnimationFrame> frames;
         for (int i = 0; i < row.frames; ++i) {
-            frames.emplace_back(i * sheet.frameWidth, row.row * sheet.frameHeight,
+            frames.emplace_back((row.column + i) * sheet.frameWidth, row.row * sheet.frameHeight,
                                 sheet.frameWidth, sheet.frameHeight, row.frameSeconds);
         }
         clips[name] = std::make_shared<animation::AnimationClip>(frames, name, true);

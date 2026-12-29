@@ -50,10 +50,18 @@ const std::vector<Event>& PlatformerWorld::step(const PlayerInput& input) {
     m_previousPlayer = m_player.position;
     m_controller.step(m_player, m_level.grid, input);
     if (m_controller.hasJumped()) emit(EventType::Jumped, m_previousPlayer);
+    if (m_controller.hasAirJumped()) emit(EventType::AirJumped, m_previousPlayer);
+    if (m_controller.hasWallJumped()) emit(EventType::WallJumped, m_previousPlayer);
+    if (m_controller.hasDashed()) emit(EventType::Dashed, m_previousPlayer);
     if (m_controller.hasLanded()) emit(EventType::Landed, m_player.position);
     for (auto& enemy : m_enemies) {
         if (enemy.alive) moveEnemy(enemy);
     }
+    m_attack.step(m_player, m_controller.getAttackFacing(), m_level.grid, input);
+    if (m_attack.hasPunched()) emit(EventType::Punched, m_player.position);
+    if (m_attack.hasLaunched()) emit(EventType::RocketLaunched, m_attack.getFist()->position);
+    if (m_attack.hasCaught()) emit(EventType::GloveCaught, m_player.position);
+    hitEnemies();
 
     // Dangers come first: nobody can die and finish in the same step.
     const float levelBottom = static_cast<float>(m_level.grid.getRows() * m_level.grid.getTileSize());
@@ -124,6 +132,18 @@ bool PlatformerWorld::touchesHazard() const {
     return false;
 }
 
+void PlatformerWorld::hitEnemies() {
+    const auto punch = m_attack.getPunchArea(m_player, m_controller.getAttackFacing());
+    const auto fist = m_attack.getFistArea();
+    for (auto& enemy : m_enemies) {
+        if (!enemy.alive) continue;
+        if ((punch && overlaps(*punch, enemy.body)) || (fist && overlaps(*fist, enemy.body))) {
+            enemy.alive = false;
+            emit(EventType::EnemyDefeated, enemy.body.position);
+        }
+    }
+}
+
 bool PlatformerWorld::meetsEnemies() {
     // Read this first, because defeating an enemy changes the player's speed.
     const bool falling = m_player.position.y > m_previousPlayer.y;
@@ -145,6 +165,7 @@ void PlatformerWorld::die() {
     m_player.velocity = {0, 0};
     m_previousPlayer = m_player.position;
     m_controller.reset();
+    m_attack.reset();
     // Enemies return too, so none can wait at the checkpoint. Coins stay collected.
     placeEnemies();
 }

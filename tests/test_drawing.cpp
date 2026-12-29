@@ -102,7 +102,7 @@ TEST_CASE("Camera stays inside the level and ignores small hops", "[platformer]"
     REQUIRE(camera.getPosition().y == 240);
 
     camera.snap({1000, 500}, 1);
-    REQUIRE(camera.getPosition().x == 1048);
+    REQUIRE(camera.getPosition().x == 1080);
     camera.update({1000, 460}, 1, 0.016f);
     REQUIRE(camera.getPosition().y == 500);
     camera.update({1000, 400}, 1, 0.016f);
@@ -110,9 +110,9 @@ TEST_CASE("Camera stays inside the level and ignores small hops", "[platformer]"
 
     // Turning around moves the view gradually to the other side.
     camera.update({1000, 400}, -1, 0.016f);
-    REQUIRE(camera.getPosition().x > 1040);
+    REQUIRE(camera.getPosition().x > 1070);
     for (int i = 0; i < 300; ++i) camera.update({1000, 400}, -1, 0.016f);
-    REQUIRE(camera.getPosition().x == 952);
+    REQUIRE(camera.getPosition().x == 920);
 
     CameraFollow small({320, 200}, {640, 480});
     small.snap({10, 10}, -1);

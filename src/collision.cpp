@@ -53,7 +53,16 @@ int moveSideways(Body& body, const TileGrid& grid, float distance) {
 bool fall(Body& body, const TileGrid& grid, float distance, bool ignoreOneWay) {
     const float size = static_cast<float>(grid.getTileSize());
     const Span columns = covered(body.left(), body.right(), size);
-    const float target = body.bottom() + distance;
+    float target = body.bottom() + distance;
+    bool landed = false;
+    if (!ignoreOneWay) {
+        for (const Body& platform : grid.getPlatforms()) {
+            if (body.left() + tolerance >= platform.right() || body.right() - tolerance <= platform.left()) continue;
+            if (platform.top() < body.bottom() - tolerance || platform.top() > target) continue;
+            target = platform.top(); // A tile above it still comes first.
+            landed = true;
+        }
+    }
     // Start at the first tile whose top is at or below the feet.
     int row = std::max(0, static_cast<int>(std::ceil((body.bottom() - tolerance) / size)));
     for (; row < grid.getRows() && row * size <= target; ++row) {
@@ -66,7 +75,7 @@ bool fall(Body& body, const TileGrid& grid, float distance, bool ignoreOneWay) {
         }
     }
     body.position.y = target;
-    return false;
+    return landed;
 }
 
 bool rise(Body& body, const TileGrid& grid, float distance) {

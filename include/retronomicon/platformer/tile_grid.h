@@ -1,5 +1,8 @@
 #pragma once
 
+#include "retronomicon/platformer/body.h"
+
+#include <utility>
 #include <vector>
 
 namespace retronomicon::platformer {
@@ -26,11 +29,17 @@ public:
     /// Throws std::out_of_range outside the grid.
     void set(int column, int row, Tile tile);
 
+    /// Platforms that need not line up with the tiles, such as lifts. Like a one-way tile, each blocks
+    /// only a body that falls onto its top. Moving them and whoever stands on them is up to the game.
+    void setPlatforms(std::vector<Body> platforms) { m_platforms = std::move(platforms); }
+    const std::vector<Body>& getPlatforms() const { return m_platforms; }
+
 private:
     int m_columns;
     int m_rows;
     int m_tileSize;
     std::vector<Tile> m_tiles;
+    std::vector<Body> m_platforms;
 };
 
 } // namespace retronomicon::platformer

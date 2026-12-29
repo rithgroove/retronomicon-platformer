@@ -179,3 +179,26 @@ TEST_CASE("Random movement never ends inside a solid tile", "[platformer]") {
     REQUIRE(overlaps == 0);
     REQUIRE(stops > 1000);
 }
+
+TEST_CASE("Free platforms carry a falling body at any height", "[platformer]") {
+    TileGrid grid(10, 10, 32);
+    grid.setPlatforms({bodyAt(100, 157.5f, 60, 8)}); // Its top is at 149.5, between two rows.
+    Body body = bodyAt(100, 100);
+    CHECK(moveBody(body, grid, {0, 80}).onGround);
+    CHECK(body.position.y == 149.5f);
+    CHECK(moveBody(body, grid, {0, 1}).onGround); // It stays there.
+    CHECK(body.position.y == 149.5f);
+
+    CHECK_FALSE(moveBody(body, grid, {0, -30}).hitCeiling); // From below and from the side they are open.
+    Body below = bodyAt(100, 200);
+    CHECK_FALSE(moveBody(below, grid, {0, -90}).hitCeiling);
+    Body through = bodyAt(100, 149.5f);
+    CHECK_FALSE(moveBody(through, grid, {0, 20}, true).onGround);
+    Body beside = bodyAt(141, 100);
+    CHECK_FALSE(moveBody(beside, grid, {0, 80}).onGround);
+
+    grid.set(3, 4, Tile::Solid); // A tile above the platform comes first.
+    Body first = bodyAt(100, 100);
+    CHECK(moveBody(first, grid, {0, 80}).onGround);
+    CHECK(first.position.y == 128);
+}
